@@ -56,7 +56,33 @@ def get_eval_loaders(name, tokenizer, seqlen=2048):
         valenc = TokenizerWrapper(valenc)
         return valenc 
     raise NotImplementedError
-
+import time
+from contextlib import contextmanager
+@contextmanager
+def _time_block(label: str, device=None, sync=True):
+            """CUDA면 cudaEvent로, 아니면 perf_counter로 측정"""
+            use_cuda = device is not None and torch.cuda.is_available()
+            if use_cuda:
+                if sync:
+                    torch.cuda.synchronize(device)
+                start = torch.cuda.Event(enable_timing=True)
+                end   = torch.cuda.Event(enable_timing=True)
+                start.record()
+                try:
+                    yield
+                finally:
+                    end.record()
+                    if sync:
+                        torch.cuda.synchronize(device)
+                    ms = start.elapsed_time(end)
+                    print(f"[TIME] {label:<24} {ms:.3f} ms")
+            else:
+                t0 = time.perf_counter()
+                try:
+                    yield
+                finally:
+                    t1 = time.perf_counter()
+                    print(f"[TIME] {label:<24} {(t1 - t0)*1000:.3f} ms")
 @torch.no_grad()
 def evaluate_ppl(
     model,
@@ -64,7 +90,8 @@ def evaluate_ppl(
     model_name,
     batch_size=1,
     device="cuda",
-    dataset = 'wikitext2'
+    dataset = 'wikitext2',
+    seq_len=2048
 ):
     """
     model: model name
@@ -77,8 +104,9 @@ def evaluate_ppl(
     logger.info(f"Evaluating pereplexity on {dataset} dataset")
     testloader = get_eval_loaders(dataset, tokenizer)
    #torch.save(testloader, cache_testloader)
-    model.eval()            
-    ppl, _ = my_eval_ppl(model, testloader, bs=batch_size, device=device)
+    with _time_block("eval_latency", device=device):
+        model.eval()            
+    ppl, _ = my_eval_ppl(model, testloader, bs=batch_size, device=device, seq_len=seq_len)
     logger.info(f"pereplexity on {dataset}: {ppl.item()}")
     results[dataset] = ppl.item()
     return results
